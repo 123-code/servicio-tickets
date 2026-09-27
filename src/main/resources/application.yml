@@ -1,0 +1,55 @@
+spring:
+  threads.virtual.enabled: true   # hundreds of concurrent requests park cheaply while waiting on downstreams
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/tickets}
+    username: ${DB_USER:tickets}
+    password: ${DB_PASSWORD:tickets}   # local docker-compose default only; set DB_PASSWORD everywhere else
+    hikari.maximum-pool-size: 20
+  flyway.enabled: true              # schema lives in src/main/resources/db/migration
+  http.client:
+    connect-timeout: 500ms
+    read-timeout: 1s              # x3 attempts: worst case ~3.3s before the client gets a clear 503
+
+clients:
+  # Both simulated by mocks/Downstream.java until the real services are reachable.
+  customers.url: http://localhost:9090
+  events:
+    url: http://localhost:9090
+    partner-id: COMPANY-XX
+
+resilience4j:
+  circuitbreaker:
+    configs.default:
+      sliding-window-type: COUNT_BASED
+      sliding-window-size: 20
+      minimum-number-of-calls: 10
+      failure-rate-threshold: 50
+      slow-call-duration-threshold: 800ms
+      slow-call-rate-threshold: 50
+      wait-duration-in-open-state: 10s
+      permitted-number-of-calls-in-half-open-state: 3
+      automatic-transition-from-open-to-half-open-enabled: true
+      register-health-indicator: true
+      # 404/409 are the downstream answering, not the downstream being sick.
+      ignore-exceptions: com.tickets.ApiException
+    instances:
+      customers.base-config: default
+      events.base-config: default
+  retry:
+    configs.default:
+      max-attempts: 3
+      wait-duration: 100ms
+      enable-exponential-backoff: true
+      exponential-backoff-multiplier: 2
+      # Only transient failures. Safe for POST too: the provider dedupes on operationId.
+      retry-exceptions:
+        - org.springframework.web.client.HttpServerErrorException
+        - org.springframework.web.client.ResourceAccessException
+    instances:
+      customers.base-config: default
+      events.base-config: default
+
+management:
+  endpoints.web.exposure.include: health,circuitbreakers
+  endpoint.health.show-details: always
+  health.circuitbreakers.enabled: true
