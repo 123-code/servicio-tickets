@@ -1,11 +1,11 @@
 package com.tickets;
 
+import io.github.resilience4j.bulkhead.annotation.Bulkhead;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
 import java.util.Map;
 import java.util.function.Supplier;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
@@ -19,6 +19,9 @@ class EventsClient {
 
     private record ProviderError(Integer status, String error, String message) {}
 
+    /** Set when an invocation of reserve() passes the breaker/bulkhead and actually dispatches an HTTP call. */
+    static final ThreadLocal<Boolean> NETWORK_ATTEMPTED = new ThreadLocal<>();
+
     private final RestClient http;
     private final String partnerId;
 
@@ -28,20 +31,24 @@ class EventsClient {
         this.partnerId = partnerId;
     }
 
-    /** Passed through untouched so no field of the contract gets lost. */
+    /** Passed through byte-for-byte untouched without Jackson parse/re-serialize overhead. */
     @Retry(name = "events")
     @CircuitBreaker(name = "events")
-    Map<String, Object> availability(String eventId) {
-        return answer(() -> http.get()
+    @Bulkhead(name = "events")
+    byte[] availability(String eventId) {
+        byte[] body = answer(() -> http.get()
                 .uri("/api/v1/events/{eventId}/availability", eventId)
                 .retrieve()
-                .body(new ParameterizedTypeReference<Map<String, Object>>() {}));
+                .body(byte[].class));
+        return body != null ? body : new byte[0];
     }
 
     /** Retrying is safe: the provider dedupes on operationId, so a replay returns the same reservation. */
     @Retry(name = "events")
     @CircuitBreaker(name = "events")
+    @Bulkhead(name = "events")
     Reservation reserve(String eventId, String customerId, String ticketId, String operationId) {
+        NETWORK_ATTEMPTED.set(Boolean.TRUE);
         return answer(() -> http.post()
                 .uri("/api/v1/events/{eventId}/reservations", eventId)
                 .body(Map.of("customerId", customerId, "ticketId", ticketId,
@@ -53,6 +60,7 @@ class EventsClient {
     /** Idempotent on the provider side: cancelling twice is a 200 with no effect. */
     @Retry(name = "events")
     @CircuitBreaker(name = "events")
+    @Bulkhead(name = "events")
     void cancel(String eventId, String reservationId) {
         answer(() -> http.delete()
                 .uri("/api/v1/events/{eventId}/reservations/{reservationId}", eventId, reservationId)

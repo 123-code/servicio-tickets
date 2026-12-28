@@ -1,5 +1,6 @@
 package com.tickets;
 
+import io.github.resilience4j.bulkhead.annotation.Bulkhead;
 import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import io.github.resilience4j.retry.annotation.Retry;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,6 +23,7 @@ class CustomerClient {
 
     @Retry(name = "customers")
     @CircuitBreaker(name = "customers")
+    @Bulkhead(name = "customers")
     Customer get(String customerId) {
         try {
             return http.get().uri("/api/v1/customers/{id}", customerId).retrieve().body(Customer.class);

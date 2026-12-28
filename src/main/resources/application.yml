@@ -1,38 +1,76 @@
+server:
+  port: ${SERVER_PORT:8080}
+  tomcat:
+    max-connections: ${TOMCAT_MAX_CONNECTIONS:20000}
+    accept-count: ${TOMCAT_ACCEPT_COUNT:1000}
+    keep-alive-timeout: 15s
+    max-keep-alive-requests: 1000
+
 spring:
-  threads.virtual.enabled: true   # hundreds of concurrent requests park cheaply while waiting on downstreams
+  threads.virtual.enabled: true   # thousands of concurrent requests park cheaply while waiting on downstreams
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/tickets}
     username: ${DB_USER:tickets}
     password: ${DB_PASSWORD:tickets}   # local docker-compose default only; set DB_PASSWORD everywhere else
-    hikari.maximum-pool-size: 20
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:32}
+      minimum-idle: ${DB_POOL_MIN_IDLE:8}
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:3000}
   flyway.enabled: true              # schema lives in src/main/resources/db/migration
   http.client:
     connect-timeout: 500ms
     read-timeout: 1s              # x3 attempts: worst case ~3.3s before the client gets a clear 503
 
 clients:
+  http:
+    max-conn-total: ${HTTP_MAX_CONN_TOTAL:1000}
+    max-conn-per-route: ${HTTP_MAX_CONN_PER_ROUTE:500}
+    connection-request-timeout: 500ms
+    idle-evict: 30s
   # Both simulated by mocks/Downstream.java until the real services are reachable.
-  customers.url: http://localhost:9090
+  customers.url: ${CLIENTS_CUSTOMERS_URL:http://localhost:9090}
   events:
-    url: http://localhost:9090
-    partner-id: COMPANY-XX
+    url: ${CLIENTS_EVENTS_URL:http://localhost:9090}
+    partner-id: ${CLIENTS_EVENTS_PARTNER_ID:COMPANY-XX}
+    availability-cache-ttl: ${AVAILABILITY_CACHE_TTL:1s}
+    availability-cache-max-events: ${AVAILABILITY_CACHE_MAX_EVENTS:1000}
+
+reconciler:
+  abandoned-after: ${RECONCILER_ABANDONED_AFTER:2m}
+  batch-size: ${RECONCILER_BATCH_SIZE:200}
+  max-batches-per-run: ${RECONCILER_MAX_BATCHES:25}
+  concurrency: ${RECONCILER_CONCURRENCY:32}
+  lease-duration: ${RECONCILER_LEASE_DURATION:60s}
 
 resilience4j:
   circuitbreaker:
     configs.default:
-      sliding-window-type: COUNT_BASED
-      sliding-window-size: 20
-      minimum-number-of-calls: 10
+      # 3s TIME_BASED window absorbs micro-bursts at high RPS while opening promptly even right after healthy traffic.
+      sliding-window-type: TIME_BASED
+      sliding-window-size: ${CB_WINDOW_SECONDS:3}
+      minimum-number-of-calls: ${CB_MIN_CALLS:20}
       failure-rate-threshold: 50
       slow-call-duration-threshold: 800ms
       slow-call-rate-threshold: 50
       wait-duration-in-open-state: 10s
-      permitted-number-of-calls-in-half-open-state: 3
+      permitted-number-of-calls-in-half-open-state: 10
       automatic-transition-from-open-to-half-open-enabled: true
       register-health-indicator: true
-      # 404/409 are the downstream answering, not the downstream being sick.
-      ignore-exceptions: com.tickets.ApiException
+      # 404/409 are definitive answers, and local bulkhead shedding is not a downstream outage.
+      ignore-exceptions:
+        - com.tickets.ApiException
+        - io.github.resilience4j.bulkhead.BulkheadFullException
     instances:
+      customers.base-config: default
+      events.base-config: default
+  bulkhead:
+    configs.default:
+      max-concurrent-calls: ${BULKHEAD_MAX_CONCURRENT_CALLS:400}
+      max-wait-duration: ${BULKHEAD_MAX_WAIT:50ms}
+    instances:
+      reservations:
+        max-concurrent-calls: ${RESERVATIONS_MAX_CONCURRENT:500}
+        max-wait-duration: ${RESERVATIONS_MAX_WAIT:250ms}
       customers.base-config: default
       events.base-config: default
   retry:
@@ -50,6 +88,6 @@ resilience4j:
       events.base-config: default
 
 management:
-  endpoints.web.exposure.include: health,circuitbreakers
+  endpoints.web.exposure.include: health,circuitbreakers,bulkheads,metrics
   endpoint.health.show-details: always
   health.circuitbreakers.enabled: true

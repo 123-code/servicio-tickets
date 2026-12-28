@@ -70,4 +70,24 @@ class ClientContractTest {
         events.cancel("EVENT-001", "RES-1");
         assertThatThrownBy(() -> events.cancel("EVENT-001", "RES-xyz")).hasMessage("Reservation not found: RES-xyz");
     }
+
+    @Test
+    void availabilityReturnsRawJsonUntouchedAndMaps404() {
+        var events = new EventsClient(builder, "http://events", "COMPANY-XX");
+        String payload = """
+                {"eventId":"EVENT-001","totalCapacity":100,"availableTickets":73,"availableTicketIds":["TKT-001"],"extraField":"preserved"}""";
+        server.expect(requestTo("http://events/api/v1/events/EVENT-001/availability"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withSuccess(payload, MediaType.APPLICATION_JSON));
+        server.expect(requestTo("http://events/api/v1/events/EVENT-999/availability"))
+                .andExpect(method(HttpMethod.GET))
+                .andRespond(withStatus(HttpStatus.NOT_FOUND).contentType(MediaType.APPLICATION_JSON)
+                        .body("{\"status\":404,\"error\":\"Not Found\",\"message\":\"Event not found: EVENT-999\"}"));
+
+        assertThat(new String(events.availability("EVENT-001"))).isEqualTo(payload);
+        assertThatThrownBy(() -> events.availability("EVENT-999"))
+                .isInstanceOfSatisfying(ApiException.class, e -> assertThat(e.status).isEqualTo(HttpStatus.NOT_FOUND))
+                .hasMessage("Event not found: EVENT-999");
+        server.verify();
+    }
 }

@@ -1,5 +1,6 @@
 package com.tickets;
 
+import io.github.resilience4j.bulkhead.BulkheadFullException;
 import java.util.Comparator;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -24,6 +25,12 @@ class ErrorHandler {
     @ExceptionHandler
     ResponseEntity<ApiError> api(ApiException e) {
         return body(e.status, e.getMessage());
+    }
+
+    @ExceptionHandler
+    ResponseEntity<ApiError> overloaded(BulkheadFullException e) {
+        return body(HttpStatus.SERVICE_UNAVAILABLE,
+                "Reservation not completed: service overloaded. Retrying with the same operationId is safe");
     }
 
     @ExceptionHandler
